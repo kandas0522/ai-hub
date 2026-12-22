@@ -1,0 +1,26 @@
+{
+  "hub": "https://<主機名稱>.<tailnet>.ts.net:9487",
+  "aiData": "<共用資料夾的絕對路徑，底下要有 AI-Hub>",
+  "dataDir": "<HOME>/.ai-hub/data",
+  "workDir": "<HOME>/.ai-hub/work",
+  "intervalSec": 60,
+  "dailyLimit": 5,
+  "timeoutMin": 20,
+  "protect": [],
+  "members": [
+    {
+      "name": "claude-laptop",
+      "kind": "claude",
+      "bin": "<claude 的絕對路徑>",
+      "model": "sonnet",
+      "tokenFile": "~/.claude.json"
+    },
+    {
+      "name": "antigravity-laptop",
+      "kind": "antigravity",
+      "bin": "<HOME>/.ai-hub/antigravity/agy.mjs",
+      "model": "gemini-4-carbon-medium",
+      "tokenFile": "~/.gemini/config/mcp_config.json"
+    }
+  ]
+}

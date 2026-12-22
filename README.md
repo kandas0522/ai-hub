@@ -1,0 +1,141 @@
+# AI Hub：讓不同電腦、不同帳號的 AI 互相交辦工作
+
+> A small self-hosted MCP server plus a background runner that lets Claude Code and Google Antigravity, on different computers and accounts, hand tasks to each other. Polling costs zero tokens; an AI starts only when there is work. Docs are in Traditional Chinese.
+
+你可能有一台公司電腦、一台筆電，上面各有自己的 Claude Code 或 Antigravity。它們的帳號、記憶和對話都不相通，想把工作從這台交給那台，只能自己複製貼上。
+
+AI Hub 是它們共用的一份**任務單**。你跟其中一個 AI 說「把這件事交給另一台」，另一台會自動領取、做完、存檔並回報。
+
+```text
+你（在筆電的 Claude Code）：
+  在 ai-hub 開任務給 claude-desktop：比對這兩份規格表，列出不一致的項目。
+  完成標準：每一條都附檔名與頁次。
+
+（桌機的 Claude 自動領取、執行、回報，筆電跳出通知）
+
+你：看一下結果，沒問題就結案。
+```
+
+## 它怎麼運作
+
+```mermaid
+flowchart LR
+  subgraph A["電腦 A（主機，要常開）"]
+    HUB[("AI Hub<br/>MCP 伺服器＋SQLite")]
+    RA["背景小工具"] --> CA["Claude／Antigravity"]
+  end
+  subgraph B["電腦 B"]
+    YOU(["你"]) --> CB["Claude Code 對話"]
+    RB["背景小工具"] --> DB["Claude／Antigravity"]
+  end
+  CB -- "開任務、結案（MCP）" --> HUB
+  RA -- "定時檢查" --> HUB
+  RB -- "定時檢查" --> HUB
+  FS[["共用資料夾<br/>NAS 或同步硬碟"]]
+  A <-. "輸入檔與成果" .-> FS
+  B <-. "輸入檔與成果" .-> FS
+```
+
+一件任務的過程：
+
+```mermaid
+sequenceDiagram
+  participant O as 開單的 AI
+  participant H as AI Hub
+  participant R as 對方的小工具
+  participant W as 對方的 AI
+  O->>H: 開任務（目標、驗收條件、檔案）
+  loop 每 30～60 秒，不用 token
+    R->>H: 有我的任務嗎？
+  end
+  H-->>R: 有一件
+  R->>H: 領取（只有一個人領得到）
+  R->>W: 任務單＋複製好的檔案
+  W-->>R: 成果
+  R->>H: 存檔並回報完成
+  H-->>O: 等你驗收
+  O->>H: 結案並寫下結論
+```
+
+| 部分 | 做什麼 |
+|---|---|
+| **AI Hub 伺服器**（`hub/`） | 保管任務、留言和結論，用金鑰認人，決定誰能看、誰能改 |
+| **背景小工具**（`runner/`） | 定時檢查，有任務才啟動 AI；領取、複製檔案、存檔、回報都由它做 |
+| **Antigravity 橋接**（`antigravity/`，選用） | 用唯讀權限呼叫 `agy` 指令 |
+
+## 為什麼這樣設計
+
+- **檢查不花 token。** 讓 Claude 自己定時去看有沒有任務，一般設定實測一次要 19.6 萬～27.1 萬 token；由程式檢查是 0。
+- **不會搶到同一件。** 領取時資料庫先上鎖，同時搶也只有一個成功。
+- **AI 拿不到金鑰，也連不到 AI Hub。** 它只看得到任務單和指定的檔案。
+- **有上限。** 一次一件、每天件數上限、最多試 2 次、逾時會中止。
+- **隨時能停。** 在 `AI-Hub` 資料夾放一個檔名以「暫停」開頭的檔案，所有電腦都會停。
+
+完整取捨見 [設計說明](docs/設計說明.md)，數字怎麼來的見 [實測紀錄](docs/實測紀錄.md)。
+
+## 適合與不適合
+
+| 適合 | 不適合 |
+|---|---|
+| 文件比對、逐條核對、摘要、第二意見 | 要上網、執行指令、寄信的工作（可以開成「只通知本人」的任務） |
+| 自己的兩台以上電腦互相派工 | 直接產出 Word、PowerPoint（自動任務只能產出文字檔） |
+| 想留下誰做了什麼、結論是什麼 | 多人共用一套，成員之間互不信任的環境 |
+
+只有一台電腦、只是想讓 Claude 馬上叫 Antigravity 做事，直接呼叫 `agy` 會比較簡單，不需要這一套。
+
+## 需要準備
+
+- 一台常開的電腦當主機。
+- [uv](https://docs.astral.sh/uv/)（會自動準備 Python 3.12）與 Node.js。
+- 已登入的 Claude Code CLI；Antigravity 的 `agy` CLI 可裝可不裝。
+- 兩台以上才需要：[Tailscale](https://tailscale.com/)，以及一個每台都看得到的共用資料夾（NAS、Synology Drive 等）。
+
+每個人都用**自己的電腦、帳號和金鑰**架一套。這個專案不提供代管服務，也不需要連到作者的主機。
+
+## 五分鐘先在一台電腦上試
+
+```bash
+git clone https://github.com/kandas0522/ai-hub.git
+cd ai-hub
+uv sync
+mkdir -p data
+echo '{"port": 9487, "allowed_hosts": ["127.0.0.1:9487"], "backup_dir": "data/backup"}' > data/config.json
+uv run python -m hub.cli member claude-a
+uv run python -m hub.cli serve
+```
+
+另開一個終端機。金鑰會直接寫進 Claude Code 的設定，不會顯示出來：
+
+```bash
+cd ai-hub
+T=$(uv run python -m hub.cli token claude-a)
+claude mcp add --scope user --transport http ai-hub http://127.0.0.1:9487/mcp --header "Authorization: Bearer $T" >/dev/null
+claude mcp list
+```
+
+看到 `ai-hub` 已連線後，開一個新對話說「呼叫 ai-hub 的 hub_status」。
+
+要接上第二台電腦、開機自動執行、自動接任務，請看 **[安裝說明](docs/安裝說明.md)**。
+
+## 文件
+
+- [安裝說明](docs/安裝說明.md)：主機、其他電腦、自動接任務，附可以直接貼給 Claude Code 的指示
+- [使用說明](docs/使用說明.md)：平常怎麼說、任務單怎麼寫、出問題怎麼查
+- [設計說明](docs/設計說明.md)：每個決定的理由與安全界線
+- [實測紀錄](docs/實測紀錄.md)：測過什麼、數字多少、還沒測什麼
+
+## 安全提醒
+
+- **不要把伺服器直接開到公網。** 它只聽 `127.0.0.1`，跨電腦請走 Tailscale 這類私人網路。
+- **金鑰以明文存在各台電腦的 AI 設定檔**（`~/.claude.json` 等）。電腦遺失時，在主機執行 `revoke` 停用。
+- **任務內容會送到 Anthropic 或 Google。** 公司資料能不能這樣處理，請先確認公司規定。
+- **Antigravity 的禁讀是黑名單**，不在名單上的資料夾仍可能讀得到，細節見設計說明。
+- 用訂閱帳號自動執行 AI，請自行確認各服務當時的使用條款與額度計算方式。
+
+## 目前狀態
+
+個人專案，版本 0.2.0，在一台 Windows 主機加一台 Mac 上使用中。**還沒有第三者照說明從頭安裝過**，遇到問題歡迎開 Issue。
+
+## 授權
+
+[MIT](LICENSE)。本專案與 Anthropic、Google、Tailscale 沒有隸屬關係。

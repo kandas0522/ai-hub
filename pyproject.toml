@@ -1,0 +1,13 @@
+[project]
+name = "ai-hub"
+version = "0.2.0"
+description = "跨電腦、跨帳號的 AI 任務交接中心（MCP server）"
+requires-python = ">=3.12"
+dependencies = ["mcp>=2.4,<3"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
