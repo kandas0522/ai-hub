@@ -19,21 +19,19 @@ AI Hub 是它們共用的一份**任務單**。你跟其中一個 AI 說「把�
 ## 它怎麼運作
 
 ```mermaid
-flowchart LR
-  subgraph A["電腦 A（主機，要常開）"]
-    HUB[("AI Hub<br/>MCP 伺服器＋SQLite")]
-    RA["背景小工具"] --> CA["Claude／Antigravity"]
+flowchart TB
+  YOU(["你"]) --> CHAT["Claude Code 對話<br/>（任一台電腦）"]
+  CHAT -- "開任務、驗收結案" --> HUB[("AI Hub<br/>任務單")]
+  HUB -- "有任務才領取" --> RA
+  HUB -- "有任務才領取" --> RB
+  subgraph A["電腦 A（兼主機）"]
+    RA["背景小工具"] -- "啟動" --> AA["Claude／Antigravity"]
   end
   subgraph B["電腦 B"]
-    YOU(["你"]) --> CB["Claude Code 對話"]
-    RB["背景小工具"] --> DB["Claude／Antigravity"]
+    RB["背景小工具"] -- "啟動" --> AB["Claude／Antigravity"]
   end
-  CB -- "開任務、結案（MCP）" --> HUB
-  RA -- "定時檢查" --> HUB
-  RB -- "定時檢查" --> HUB
-  FS[["共用資料夾<br/>NAS 或同步硬碟"]]
-  A <-. "輸入檔與成果" .-> FS
-  B <-. "輸入檔與成果" .-> FS
+  AA -. "成果由小工具存檔" .-> FS[["共用資料夾（NAS 或同步硬碟）"]]
+  AB -. "成果由小工具存檔" .-> FS
 ```
 
 一件任務的過程：
