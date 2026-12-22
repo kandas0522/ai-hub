@@ -30,8 +30,10 @@ CREATE TABLE IF NOT EXISTS reads(
   member TEXT NOT NULL, task_id INTEGER NOT NULL, last_id INTEGER NOT NULL, PRIMARY KEY(member, task_id));
 """
 # 後來加的欄位；舊任務的 auto 是 0，升級後不會突然被自動執行
-ADDED = {"acceptance": "TEXT NOT NULL DEFAULT ''", "auto": "INTEGER NOT NULL DEFAULT 0"}
+ADDED = {"acceptance": "TEXT NOT NULL DEFAULT ''", "auto": "INTEGER NOT NULL DEFAULT 0",
+         "model": "TEXT NOT NULL DEFAULT ''", "effort": "TEXT NOT NULL DEFAULT ''"}
 MAX_BODY = 4000
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 KINDS = ("opinion", "rebuttal", "note", "result", "handoff")
 FINISHED = ("closed", "cancelled")
 
@@ -43,17 +45,17 @@ class HubError(Exception):
 def task_folder(t) -> str:
     """任務在共用資料夾裡的固定位置，相對於 AI Data。由編號決定，AI 不用自己想存哪裡。"""
     title = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", t["title"]).strip(" ._")[:40].rstrip(" .") or "任務"
-    return f"AI-Hub/{'公司資料' if t['data_class'] == 'company' else '任務'}/{t['id']:04d}_{title}"
+    return f"AI-Hub/任務/{t['id']:04d}_{title}"
 
 
-def check_files(files, data_class) -> list[dict]:
+def check_files(files) -> list[dict]:
     out = []
     for f in files or []:
         path = str(f.get("path", "")).replace("\\", "/").strip("/")
         if not path or ":" in path or ".." in path.split("/"):
             raise HubError(f"檔案路徑「{f.get('path')}」不對，要用相對於 AI Data 的路徑，或「輸入/檔名」代表任務資料夾裡的檔案")
-        if data_class != "company" and path.lower().startswith(("ai-hub/公司資料", "ai-hub/系統")):
-            raise HubError(f"「{path}」屬於公司資料或系統區，任務要用 data_class=company")
+        if path.lower().startswith("ai-hub/系統"):
+            raise HubError(f"「{path}」是系統區（資料庫備份），不能放進任務")
         rule = path.startswith("AI-Hub/共用規則/")
         sha = str(f.get("sha256") or "").lower()
         if not rule and not re.fullmatch(r"[0-9a-f]{64}", sha):
@@ -105,10 +107,9 @@ class Store:
             db.execute("COMMIT")
 
     # ---- 成員與金鑰 ----
-    def add_member(self, name, company=False):
+    def add_member(self, name):
         with self._write() as db:
-            db.execute("INSERT INTO members(name, company) VALUES(?,?) "
-                       "ON CONFLICT(name) DO UPDATE SET company=excluded.company", (name, int(company)))
+            db.execute("INSERT OR IGNORE INTO members(name) VALUES(?)", (name,))
 
     def issue_token(self, name) -> str:
         """發新金鑰，舊的立刻失效。只存雜湊值，明文只在這裡回傳一次。"""
@@ -154,16 +155,13 @@ class Store:
 
     # ---- 任務 ----
     @staticmethod
-    def _company_ok(db, name) -> bool:
-        row = db.execute("SELECT company FROM members WHERE name=?", (name,)).fetchone()
-        if not row:
+    def _must_exist(db, name):
+        if not db.execute("SELECT 1 FROM members WHERE name=?", (name,)).fetchone():
             raise HubError(f"沒有成員「{name}」，用 hub_status 看成員名單")
-        return bool(row["company"])
 
     def _task(self, db, me, task_id):
         t = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-        # 看不到的任務一律回「不存在」，不透露有這件事
-        if not t or (t["data_class"] == "company" and not self._company_ok(db, me)):
+        if not t:
             raise HubError(f"任務 {task_id} 不存在")
         return t
 
@@ -175,34 +173,36 @@ class Store:
         d["folder"] = task_folder(d)
         return d
 
-    def create_task(self, me, title, detail, data_class, assignee=None, files=None, acceptance="", auto=True):
-        if data_class not in ("general", "company"):
-            raise HubError("data_class 只能是 general 或 company；含客戶報價、公司信件或內部文件就用 company")
-        if auto and not acceptance.strip():
+    def create_task(self, me, title, detail, assignee=None, files=None, acceptance="", full=False, model="", effort=""):
+        """full＝要執行指令、上網或改設定，由完整版 AI 執行。存成 auto=0：還沒更新的舊版小工具會當成只通知，不會用精簡模式亂做。"""
+        if not acceptance.strip():
             raise HubError("要寫 acceptance（驗收條件）：接手的 AI 沒有背景，也沒有人在旁邊可以問")
-        files = check_files(files, data_class)
+        model, effort = (model or "").strip(), (effort or "").strip().lower()
+        if effort and effort not in EFFORTS:
+            raise HubError(f"effort 只能是 {'、'.join(EFFORTS)}，不填就用對方電腦的預設")
+        if model and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,79}", model):  # 會變成指令參數，不能用 - 開頭
+            raise HubError(f"model「{model}」格式不對，用別名（例如 opus）或完整的模型代號")
+        if model and not assignee:
+            raise HubError("指定 model 時也要指定 assignee：Claude 和 Antigravity 的模型名稱不通用")
+        files = check_files(files)
         with self._write() as db:
-            if data_class == "company":
-                for who in filter(None, (me, assignee)):
-                    if not self._company_ok(db, who):
-                        raise HubError(f"「{who}」不能接觸公司資料。改派有權限的成員，或先去識別化再用 general")
-            elif assignee:
-                self._company_ok(db, assignee)  # 只確認成員存在
+            if assignee:
+                self._must_exist(db, assignee)
             now = _now()
             cur = db.execute(
-                "INSERT INTO tasks(title,detail,data_class,owner,assignee,files,acceptance,auto,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (title, detail, data_class, me, assignee, json.dumps(files, ensure_ascii=False), acceptance, int(auto), now, now))
+                "INSERT INTO tasks(title,detail,data_class,owner,assignee,files,acceptance,auto,model,effort,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (title, detail, "general", me, assignee, json.dumps(files, ensure_ascii=False), acceptance, int(not full), model, effort, now, now))
             return self._out(self._task(db, me, cur.lastrowid))
 
     def list_tasks(self, me, include_finished=False):
         with self._db() as db:
             rows = db.execute(
-                "SELECT t.id,t.title,t.status,t.data_class,t.owner,t.assignee,t.claimed_by,t.updated,"
+                "SELECT t.id,t.title,t.status,t.owner,t.assignee,t.claimed_by,t.updated,"
                 " (SELECT COUNT(*) FROM messages m WHERE m.task_id=t.id AND m.member<>? AND m.id>"
                 "   COALESCE((SELECT last_id FROM reads r WHERE r.member=? AND r.task_id=t.id),0)) AS unread"
-                " FROM tasks t WHERE (t.data_class='general' OR ?) AND (? OR t.status NOT IN ('closed','cancelled'))"
+                " FROM tasks t WHERE (? OR t.status NOT IN ('closed','cancelled'))"
                 " ORDER BY t.id DESC LIMIT 200",
-                (me, me, self._company_ok(db, me), include_finished)).fetchall()
+                (me, me, include_finished)).fetchall()
             return [dict(r) for r in rows]
 
     def get_task(self, me, task_id):
@@ -269,26 +269,26 @@ class Store:
             raise HubError("結案一定要寫結論")
         with self._write() as db:
             t = self._task(db, me, task_id)
-            if t["owner"] != me:
-                raise HubError(f"只有開單的 {t['owner']} 能結案")
             if t["status"] in FINISHED:
                 raise HubError(f"任務已是 {t['status']}")
+            if t["owner"] != me:  # 開單的都是使用者本人，哪一台都能結案，但要看得出是誰結的
+                conclusion += f"\n（由 {me} 結案）"
             db.execute("UPDATE tasks SET status='closed', conclusion=?, updated=? WHERE id=?", (conclusion, _now(), task_id))
             return self._out(self._task(db, me, task_id))
 
     # ---- 小工具 ----
     def pending(self, me):
-        """給背景小工具：可以自動接的任務，以及只需要通知使用者的事。"""
+        """給背景小工具：可以自動接的任務，以及只需要通知使用者的事。manual 是給舊版小工具看的，內容和 full 相同。"""
         with self._db() as db:
-            company = self._company_ok(db, me)
             rows = db.execute(
-                "SELECT * FROM tasks WHERE status='open' AND (data_class='general' OR ?)"
-                " AND (assignee=? OR (assignee IS NULL AND owner<>?)) ORDER BY id", (company, me, me)).fetchall()
+                "SELECT * FROM tasks WHERE status='open'"
+                " AND (assignee=? OR (assignee IS NULL AND owner<>?)) ORDER BY id", (me, me)).fetchall()
         tasks = [self._out(r) for r in rows]
         brief = [{k: t[k] for k in ("id", "title", "status", "updated", "unread")} for t in self.list_tasks(me)
                  if t["unread"] or (t["owner"] == me and t["status"] in ("done", "blocked"))]
         return {"auto": [t for t in tasks if t["auto"]],
                 "manual": [{"id": t["id"], "title": t["title"], "updated": t["updated"]} for t in tasks if not t["auto"]],
+                "full": [t for t in tasks if not t["auto"] and t["acceptance"]],  # 沒有驗收條件的是升級前的舊任務
                 "waiting_close": [t for t in brief if t["status"] in ("done", "blocked")],
                 "unread": [t for t in brief if t["status"] not in ("done", "blocked")]}
 
@@ -300,7 +300,7 @@ class Store:
     def status(self, me):
         with self._db() as db:
             members = [dict(r) for r in db.execute(
-                "SELECT name, company AS company_data_ok, token_hash IS NOT NULL AS enrolled, last_seen, quota, quota_at"
+                "SELECT name, token_hash IS NOT NULL AS enrolled, last_seen, quota, quota_at"
                 " FROM members ORDER BY name")]
         open_ = self.list_tasks(me)
         return {

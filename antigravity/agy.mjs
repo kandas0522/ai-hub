@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// 以無頭模式呼叫 Google Antigravity 的 agy CLI：同步、JSON 回傳、模型釘死、預設唯讀。
+// 呼叫 Google Antigravity，兩種方式：
+//   ask          → agy CLI 無頭模式：同步、JSON 回傳、模型釘死、預設唯讀
+//   start、wait  → 在 Antigravity App 開對話並等完成訊號。App 對話沒有程式層的禁寫，只靠提示文字約束
 // 只用 Node 內建模組；外部程式一律以 argv 陣列呼叫，不經 shell。
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -17,6 +19,7 @@ const LOCAL = (() => { try { return JSON.parse(fs.readFileSync(path.join(SKILL_D
 
 function die(msg, code = 1) { console.error(`[agy] ${msg}`); process.exit(code); }
 function out(obj) { console.log(JSON.stringify(obj, null, 1)); }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function parseArgs(argv) {
   const a = { _: [] };
@@ -185,17 +188,100 @@ async function cmdAsk(a) {
   process.exit(env.status === 'SUCCESS' ? 0 : 2);
 }
 
+// ---------- Antigravity App（HTTP API） ----------
+// 這一段的錯誤一律 throw，讓 wait 可以在 App 重開的那幾秒重試；最外層才轉成 die。
+function pidAlive(pid) { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } }
+
+function findHub() {
+  const dir = path.join(HOME, '.gemini', 'antigravity', 'daemon');
+  if (!fs.existsSync(dir)) throw new Error('找不到 ~/.gemini/antigravity/daemon，Antigravity App 沒裝或沒開過。');
+  const hubs = [];
+  for (const f of fs.readdirSync(dir).filter(f => /^hub_\d+\.json$/.test(f))) {
+    try {   // 壞掉或寫到一半的 hub 檔直接跳過
+      const p = path.join(dir, f);
+      hubs.push({ m: fs.statSync(p).mtimeMs, j: JSON.parse(fs.readFileSync(p, 'utf8')) });
+    } catch { }
+  }
+  const live = hubs.sort((x, y) => y.m - x.m).find(h => h.j?.pid && h.j?.httpPort && pidAlive(h.j.pid));
+  if (!live) throw new Error('Antigravity App 沒在執行（daemon 檔的 pid 都不存在）。請先開 App，或改用 ask（agy CLI 不需要 App）。');
+  return { base: `http://127.0.0.1:${live.j.httpPort}`, token: live.j.csrfToken };
+}
+
+async function api(method, body) {
+  const { base, token } = findHub();
+  const res = await fetch(`${base}/product.v1.ConversationService/${method}`, {
+    method: 'POST', body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-antigravity-csrf-token': token } });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${method} 失敗：HTTP ${res.status} ${text.slice(0, 300)}`);
+  return JSON.parse(text);
+}
+
+async function cmdStart(a) {
+  if (!a.model) die('start 一定要指定 --model（flash_lite|flash|pro 或模型 ID）。注意：App 遇到不認得的 ID 會默默降成 flash。');
+  const prompt = readPrompt(a);
+  const r = await api('CreateConversation', { title: a.title || '[AI Hub]', model: a.model,
+    tags: ['ai-hub'], prompt: [{ text: prompt }] });
+  const c = r.conversation || {};
+  out({ conversationId: c.id, title: c.annotations?.title, model_requested: a.model,
+    note: '對話已在 Antigravity App 開始執行；用 wait 等完成訊號。' });
+}
+
+async function getConv(id) { const r = await api('GetConversation', { conversationId: id }); return r.conversation || r; }
+
+async function cmdWait(a) {
+  const id = a.id; const done = a.done;
+  if (!id || !done) die('wait 需要 --id <conversationId> 與 --done <完成訊號檔路徑>');
+  const limit = parseDuration(a.timeout || 1800, '--timeout'), every = parseDuration(a.every || 10, '--every');
+  const t0 = Date.now();
+  let created = NaN, idleSeen = 0, activeSeen = false, errors = 0, staleWarned = false;
+  while (Date.now() - t0 < limit) {
+    let st;
+    try {
+      const c = await getConv(id); errors = 0;
+      st = c.state?.runState;
+      if (isNaN(created)) created = Date.parse(c.metadata?.createTime);
+    } catch (e) {
+      if (/HTTP 404/.test(e.message)) die(`找不到對話 ${id}（id 打錯，或對話已被刪除）。`);
+      // App 重開時 port 會換、會有幾秒連不上：連續失敗 6 次才放棄。
+      if (++errors >= 6) { out({ result: 'app_unreachable', error: e.message, note: '連續 6 次連不上 App。對話可能仍在跑：開 App 後再 wait。' }); process.exit(5); }
+      console.error(`[agy] 第 ${errors} 次連不上 App，${every / 1000}s 後重試：${e.message}`);
+      await sleep(every); continue;
+    }
+    // 只認對話建立之後才寫的完成訊號檔；同資料夾重跑留下的舊檔不算。
+    const since = isNaN(created) ? t0 : created - 2000;
+    if (fs.existsSync(done)) {
+      if (fs.statSync(done).mtimeMs >= since) return out({ result: 'done', secs: Math.round((Date.now() - t0) / 1000), done });
+      if (!staleWarned) { staleWarned = true; console.error(`[agy] ${done} 是這則對話建立前就有的舊檔，忽略，繼續等新的。`); }
+    }
+    if (st && st !== 'RUN_STATE_IDLE') activeSeen = true;
+    // 剛建立的對話可能先回報 IDLE：看過一次執行中，或建立超過 30 秒，才開始判定「停了」。
+    const settled = activeSeen || Date.now() - (isNaN(created) ? t0 : created) > 30000;
+    if (st === 'RUN_STATE_IDLE' && settled) {
+      if (++idleSeen >= 2) {
+        out({ result: 'stopped_without_done', runState: st,
+          note: 'Agent 已停但沒寫完成訊號檔。先看交接資料夾裡已經有哪些產出（程式類要在本機重跑測試），再請使用者打開 App 看這則對話。不要直接封存。' });
+        process.exit(3);
+      }
+    } else idleSeen = 0;
+    await sleep(every);
+  }
+  out({ result: 'timeout', note: `超過 ${limit / 1000}s 仍未完成，對話仍在 App 裡：可稍後再 wait，或請使用者到 App 看是否卡在等核准。不要封存。` }); process.exit(4);
+}
+
 async function passthrough(sub) { const r = await run(findAgy(), [sub]); process.stdout.write(r.so || r.se); process.exit(r.code); }
 
 const a = parseArgs(process.argv.slice(2));
 const cmd = a._.shift();
-const table = { ask: cmdAsk, models: () => passthrough('models'), usage: () => passthrough('usage'),
+const table = { ask: cmdAsk, start: cmdStart, wait: cmdWait, models: () => passthrough('models'), usage: () => passthrough('usage'),
   config: () => out({ local: LOCAL, agy: findAgy(true) }) };
 if (!table[cmd]) {
   console.log(`用法：node agy.mjs <指令>
   ask     --model M --out <工作資料夾>/結果.json (--prompt-file f | --prompt "…") [--schema s.json]
           [--add-dir 另一個可讀資料夾]… [--protect "再加的禁讀路徑;…"] [--access read|write --write-dir D]
           [--allow-commands] [--effort e] [--timeout 20m] [--quiet]
+  start   --model flash_lite|flash|pro (--prompt-file f | --prompt "…") [--title T]   ← 需要 App 開著
+  wait    --id ID --done 完成訊號檔 [--timeout 1800|30m] [--every 10|10s]
   models  usage  config`);
   process.exit(cmd ? 1 : 0);
 }

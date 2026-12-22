@@ -4,8 +4,10 @@
   "dataDir": "<HOME>/.ai-hub/data",
   "workDir": "<HOME>/.ai-hub/work",
   "intervalSec": 60,
-  "dailyLimit": 5,
+  "dailyLimit": 20,
   "timeoutMin": 20,
+  "allowFull": false,
+  "remoteControl": true,
   "protect": [],
   "members": [
     {

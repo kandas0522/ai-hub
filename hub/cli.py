@@ -45,7 +45,6 @@ def main():
     sub.add_parser("serve")
     m = sub.add_parser("member")
     m.add_argument("name")
-    m.add_argument("--company", action="store_true", help="可以看公司資料")
     for c in ("token", "invite", "revoke"):
         sub.add_parser(c).add_argument("name")
     sub.add_parser("backup")
@@ -59,7 +58,7 @@ def main():
             sys.stdout = sys.stderr = open(ROOT / "data" / "server.log", "a", encoding="utf-8", buffering=1)
         uvicorn.run(build_app(store, cfg["allowed_hosts"]), host="127.0.0.1", port=cfg["port"], access_log=False)
     elif a.cmd == "member":
-        store.add_member(a.name, a.company)
+        store.add_member(a.name)
     elif a.cmd == "backup":
         line = f"{datetime.now():%Y-%m-%d %H:%M:%S} "
         try:

@@ -2,7 +2,7 @@
 
 [繁體中文](../安裝說明.md) | **English**
 
-There are three parts: the host, the other computers, and automatic tasks. With a single computer, do part 1 and then go to part 3.
+There are four parts: the host, the other computers, automatic tasks, and the handover skill. With a single computer, you can skip part 2. If you are upgrading, read the [changelog](../../CHANGELOG.md#english) first.
 
 Replace anything in `<…>` with your own value. Choose your own member names, such as `claude-desktop`, `claude-laptop` or `antigravity-laptop`, with one name per AI account.
 
@@ -26,10 +26,10 @@ Pick a computer that stays on. The database lives on its local disk. **Do not pu
    | `allowed_hosts` | Allowed addresses, including the port. Anything else is refused |
    | `backup_dir` | Backup folder. This one may be on a NAS |
 
-3. Create the members. Add `--company` only for those allowed to see company data:
+3. Create the members. Start Claude names with `claude-`; the handover skill uses this to tell who can run commands:
 
    ```bash
-   uv run python -m hub.cli member claude-desktop --company
+   uv run python -m hub.cli member claude-desktop
    uv run python -m hub.cli member claude-laptop
    uv run python -m hub.cli member antigravity-laptop
    ```
@@ -108,8 +108,8 @@ After this part, the computer runs tasks as they arrive, without asking you. Rea
 
    ```text
    <shared folder>/AI-Hub/
-   ├─ 任務/        tasks: general tasks, one folder each
-   ├─ 公司資料/    company data: tasks marked as company
+   ├─ 任務/        tasks: one folder each
+   ├─ 討論/        discussions: one folder each, created on first use
    ├─ 共用規則/    shared rules: read only when a task lists them
    └─ 系統/        system: backups and so on; AIs do not read it
    ```
@@ -132,18 +132,31 @@ After this part, the computer runs tasks as they arrive, without asking you. Rea
    | `hub`, `aiData` | The hub address; the absolute path of the shared folder |
    | `members` | The members on this computer. Remove the Antigravity entry if you do not use it |
    | `intervalSec`, `dailyLimit` | Seconds between checks; maximum tasks per day on this computer, all members combined |
-   | `protect` | Folders that must never be given to Antigravity, relative to `aiData`. `AI-Hub/公司資料` and `AI-Hub/系統` are always blocked |
+   | `model` (inside `members`) | The model this member normally uses. A model chosen in the task takes priority. Claude members can also have `fullModel`, used for full tasks |
+   | `allowFull` | `false` by default: tasks that run commands only show a notification. Set to `true` to run them automatically; read [Design](design.md#full-tasks) first |
+   | `remoteControl` | `true` by default: Claude task conversations can be viewed from claude.ai. Set to `false` if your organization blocks it or you do not need it |
+   | `protect` | Folders that must never be given to Antigravity or Codex, relative to `aiData`. `AI-Hub/系統` is always blocked |
    | `languageRule` | Answer language. **Add `"languageRule": "Always answer in English."`**; the default is Traditional Chinese |
 
    Use absolute paths. On Windows, write them with `/`, for example `D:/Share`.
 
-4. Run it once by hand. There must be no error message:
+   Antigravity runs in the background with read-only access by default. To see its conversations in the app, add `"app": true` to that member and use `appDir` to name a folder the app may write to. App conversations have no enforced write protection; see Design for the trade-off.
+
+4. Let Claude trust the work folder. You do this once. Without it, tasks fail with `Workspace not trusted`:
+
+   ```bash
+   mkdir -p ~/.ai-hub/work && cd ~/.ai-hub/work && claude
+   ```
+
+   Choose to trust the folder when asked, then leave Claude.
+
+5. Run it once by hand. There must be no error message:
 
    ```bash
    node ~/.ai-hub/runner.mjs ~/.ai-hub/data/runner.json --once
    ```
 
-5. Keep it running.
+6. Keep it running.
    - **macOS**: copy [`examples/com.example.ai-hub.runner.plist`](../../examples/com.example.ai-hub.runner.plist) to `~/Library/LaunchAgents/`, replace `NODE_PATH` and `HOME_DIR` with absolute paths, then run:
 
      ```bash
@@ -152,13 +165,53 @@ After this part, the computer runs tasks as they arrive, without asking you. Rea
 
    - **Windows**: use Task Scheduler as in part 1, with `node.exe` for `-Execute` and the paths of `runner.mjs` and the settings file for `-Argument`.
 
-6. After a minute, look at `~/.ai-hub/data/runner.log`. It should contain `啟動` (started) and not `檢查失敗` (check failed). Then create a small task for this computer and confirm that it completes by itself.
+7. After a minute, look at `~/.ai-hub/data/runner.log`. It should contain `啟動` (started) and not `檢查失敗` (check failed). **Send this computer a small task first** and confirm that it completes by itself before you send real work.
+
+## Part 4: install the handover skill
+
+Run this on every computer where you will hand over work from Claude Code:
+
+```bash
+mkdir -p ~/.claude/skills && cp -R skill/ai-hub ~/.claude/skills/
+node ~/.claude/skills/ai-hub/scripts/hub.mjs status
+```
+
+The second line should print `我是 <member name>` ("I am …"). The skill uses the ai-hub entry in `~/.claude.json` and never stores or prints the token. It reads the shared folder's location from `~/.ai-hub/data/runner.json`; on a computer without part 3, set the `AI_DATA` environment variable instead.
+
+Start a new chat and say "hand this to claude-desktop: explain the 3-2-1 backup rule in two sentences" to use it.
+
+## Optional: connect ChatGPT (Codex CLI, experimental)
+
+> This was written from OpenAI's official documentation and tested only against a fake Codex. **It has not been tested with a real account.** If you try it, please [open an issue](https://github.com/kandas0522/ai-hub/issues) whether it works or not, with `codex --version` and any error from `runner.log` (remove addresses and personal paths first).
+
+1. Install the Codex CLI, sign in, and check that `codex exec "say hi"` answers.
+2. On the host, add the member and create an enrollment code: `member codex-laptop`, then `invite codex-laptop`.
+3. On that computer, exchange the code for a token and save it in the form the runner reads. The token is not shown:
+
+   ```bash
+   H=https://<host name>.<tailnet>.ts.net:9487
+   (umask 077; curl -s -X POST $H/enroll -H 'content-type: application/json' -d '{"code":"<code>"}' | sed -n 's/.*"token":"\([^"]*\)".*/{"mcpServers":{"ai-hub":{"headers":{"Authorization":"Bearer \1"}}}}/p' > ~/.ai-hub/data/codex-token.json)
+   test -s ~/.ai-hub/data/codex-token.json && echo OK
+   ```
+
+4. Add an entry to `members` in `runner.json`, then restart the runner. Leave `model` empty to use the Codex default:
+
+   ```json
+   { "name": "codex-laptop", "kind": "codex", "bin": "<absolute path of the codex executable>", "model": "", "tokenFile": "~/.ai-hub/data/codex-token.json" }
+   ```
+
+   On Windows, `bin` must point to `codex.exe`, not `codex.cmd`.
+
+5. Send a small task to check it: `node ~/.claude/skills/ai-hub/scripts/hub.mjs send --to codex-laptop --title test --detail "Introduce yourself in one sentence" --accept "One sentence" --wait`
+
+Codex can only do ordinary tasks. It runs in a read-only sandbox, ignores your personal Codex settings and does not use web search.
 
 ## Uninstall
 
 ```bash
 launchctl bootout gui/$(id -u)/com.example.ai-hub.runner
 claude mcp remove --scope user ai-hub
+rm -r ~/.claude/skills/ai-hub
 ```
 
 On Windows, delete the scheduled task. Finally, run `uv run python -m hub.cli revoke <member>` on the host to disable the token.
