@@ -77,6 +77,11 @@ test('AI 任務小工具', o, async t => {
       assert.equal((await h.get(k.id)).status, 'open'); assert.equal(h.calls().length, 0);
       fs.writeFileSync(f, '完整'); await h.once(); assert.equal((await h.get(k.id)).status, 'done');
     }),
+    T('回答語言照設定檔，不寫死中文', async t => {
+      const h = await setup(t, { languageRule: 'Always answer in English.' }); await h.make('做'); await h.once();
+      const [c] = h.calls(), sys = c.args[c.args.indexOf('--system-prompt') + 1];
+      assert.match(sys, /Always answer in English\./); assert.doesNotMatch(sys, /一律用台灣繁體中文/);
+    }),
     T('等檔案的任務不會擋住後面的', async t => {
       const h = await setup(t);
       await h.make('做', { files: [{ path: '輸入/a.txt', sha256: sha('x') }] }); const b = await h.make('做');

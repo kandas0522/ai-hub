@@ -1,6 +1,6 @@
 # AI Hub：讓不同電腦、不同帳號的 AI 互相交辦工作
 
-> A small self-hosted MCP server plus a background runner that lets Claude Code and Google Antigravity, on different computers and accounts, hand tasks to each other. Polling costs zero tokens; an AI starts only when there is work. Docs are in Traditional Chinese.
+**繁體中文** | [English](README.en.md)
 
 你可能有一台公司電腦、一台筆電，上面各有自己的 Claude Code 或 Antigravity。它們的帳號、記憶和對話都不相通，想把工作從這台交給那台，只能自己複製貼上。
 
