@@ -180,7 +180,7 @@ To add a second computer, start at login, or run tasks automatically, see **[Ins
 
 ## Status
 
-A personal project, version 0.4.0, in use on one Windows host and one Mac. **Nobody else has installed it from scratch by following the guide yet.** If you get stuck, please open an issue, in English or Chinese.
+A personal project, version 0.4.1, in use on one Windows host and one Mac. **Nobody else has installed it from scratch by following the guide yet.** If you get stuck, please open an issue, in English or Chinese.
 
 ## License
 

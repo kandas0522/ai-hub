@@ -49,7 +49,7 @@ class RequireToken:
 
 
 def build_app(store: Store, allowed_hosts: list[str]):
-    mcp = MCPServer("ai-hub", instructions=INSTRUCTIONS, version="0.4.0")
+    mcp = MCPServer("ai-hub", instructions=INSTRUCTIONS, version="0.4.1")
 
     def call(ctx: Context, fn, *args, **kw):
         me = store.authenticate(bearer(ctx.headers or {}))

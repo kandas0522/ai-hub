@@ -52,6 +52,13 @@ All run on the Mac against a temporary AI Hub, once each:
 - An Antigravity model and effort combination that does not exist was reported as blocked; the model was not swapped.
 - With `agy` 1.6.2 on the Mac, an allowed file was readable and a protected file was refused by an enforced rule. Version 1.5.32 was also tested.
 
+## Attachment fixes in 0.4.1
+
+Tested once each in the author's own setup. This public version uses the same code but has only been through the automated tests:
+
+- Mac: two online-only attachments downloaded by themselves and the task finished in 11 seconds.
+- Mac to Windows (RaiDrive), with a small text file and a 2 MB file: the task started after about 38 seconds. One earlier task took about 12 minutes, but the two were not compared side by side, so the fix may not explain the whole difference.
+
 ## Not tested yet
 
 - Someone else installing from scratch with the [installation guide](installation.md), including the Windows scheduler commands in this public version.

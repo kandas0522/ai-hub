@@ -10,6 +10,8 @@
   <key>EnvironmentVariables</key><dict><key>PATH</key><string>HOME_DIR/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <!-- 自動下載「僅在雲端」的檔案；沒有這項會讀取失敗（-11）。Download online-only files; without this, reading them fails (-11). -->
+  <key>MaterializeDatalessFiles</key><true/>
   <key>ThrottleInterval</key><integer>60</integer>
   <key>StandardErrorPath</key><string>HOME_DIR/.ai-hub/data/launchd.err</string>
 </dict></plist>

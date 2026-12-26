@@ -2,6 +2,21 @@
 
 [English](#english)
 
+## 0.4.1（2026-12-26）
+
+修正附件讀不到或等太久：
+
+- **Mac 讀不到「僅在雲端」的附件**：啟動設定加上 `MaterializeDatalessFiles`，讀檔時會自動下載。
+- **一個附件讀不到，不再擋住其他任務**：只留下那一件稍後再試，超過 30 分鐘會通知。
+- **網路磁碟回傳舊的資料夾清單**（例如 Windows 的 RaiDrive）：找不到附件或內容不符時，先重新列出資料夾，馬上再看一次。
+- `runner.log` 會記下任務何時開始等附件、等了幾秒。
+
+從 0.4.0 升級：每台電腦換上新的 `runner.mjs` 並重新啟動小工具。Mac 還要在 `~/Library/LaunchAgents/` 的 plist 加上這一行，再用 `launchctl bootout` 與 `bootstrap` 重新載入：
+
+```xml
+<key>MaterializeDatalessFiles</key><true/>
+```
+
 ## 0.4.0（2026-12-23）
 
 - **派工可選模型與思考強度**：任務新增 `model` 與 `effort`，不填就用對方電腦的預設。
@@ -30,6 +45,21 @@
 <a id="english"></a>
 
 # Changelog
+
+## 0.4.1 (2026-12-26)
+
+Fixes for attachments that could not be read or took too long to appear:
+
+- **Online-only attachments on a Mac**: the launch settings now include `MaterializeDatalessFiles`, so files download when they are read.
+- **One unreadable attachment no longer holds up other tasks.** Only that task waits and is tried again; you are notified after 30 minutes.
+- **Network drives that return an old folder listing** (RaiDrive on Windows, for example): when an attachment is missing or does not match, the runner lists the folders again and checks once more straight away.
+- `runner.log` records when a task starts waiting for attachments and how many seconds it waited.
+
+To upgrade from 0.4.0, replace `runner.mjs` on each computer and restart the runner. On a Mac, also add this line to the plist in `~/Library/LaunchAgents/`, then reload it with `launchctl bootout` and `bootstrap`:
+
+```xml
+<key>MaterializeDatalessFiles</key><true/>
+```
 
 ## 0.4.0 (2026-12-23)
 

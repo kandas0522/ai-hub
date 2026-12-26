@@ -114,6 +114,6 @@ Run these in the project folder on the host, as `uv run python -m hub.cli …`:
 | The AI says there is no ai-hub tool | Start a new chat. If that does not help, restart the app |
 | A task stays `open` | Look at `runner.log`: paused, daily limit reached, quota too low, or waiting for files to sync |
 | `Workspace not trusted` | Trust the work folder (installation guide, part 3, step 4), then use `answer` to run the task again |
-| `runner.log` shows `error -11, read` (Mac) | The file is still online-only. Open it once so it downloads, or set your sync app to keep `AI-Hub` on this device |
+| `runner.log` shows `error -11, read` (Mac) | The file is still online-only. From 0.4.1 it downloads by itself; if you upgraded, add `MaterializeDatalessFiles` to the plist as described in the [changelog](../../CHANGELOG.md#english) |
 | A full task only shows a notification | `allowFull` is not on in that computer's `runner.json` |
 | One task appears twice in the Claude sidebar | Normal: one entry is local, one is remote control. It runs only once. Set `remoteControl` to `false` if you do not want this |

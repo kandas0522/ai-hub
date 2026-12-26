@@ -147,6 +147,16 @@ function sha256(f) {
 }
 const inside = (child, parent) => { const r = path.relative(parent, child); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 
+/** RaiDrive 會先回舊的資料夾清單，資料夾被列過才更新：從 AI-Hub/任務（其他位置從 AI Data）逐層列到檔案所在的資料夾。只是為了觸發更新，列不出來就算了。 */
+function refresh(full) {
+  const tasks = path.resolve(HUB, '任務');
+  let dir = inside(full, tasks) ? tasks : path.resolve(cfg.aiData);
+  for (const part of ['', ...path.relative(dir, path.dirname(full)).split(path.sep).filter(Boolean)]) {
+    dir = path.join(dir, part);
+    try { fs.readdirSync(dir); } catch { }
+  }
+}
+
 /** 找出任務要的檔案。wait＝還沒同步好，晚點再看；bad＝不該給這個 AI，直接退回。 */
 function locate(m, task) {
   const list = []; let total = 0;
@@ -158,12 +168,20 @@ function locate(m, task) {
     if (/^ai-hub\/系統(\/|$)/.test(low)) return { bad: `「${f.path}」是系統區，不能放進任務` };
     if (m.kind !== 'claude' && PROTECT.some(p => (low + '/').startsWith(p.toLowerCase() + '/')))
       return { bad: `「${f.path}」在 ${m.name} 的禁讀區。把可以給的部分另存一份放進任務的「輸入」再重派` };
-    let st; try { st = fs.statSync(full); } catch { return { wait: `還沒看到檔案「${f.path}」` }; }
-    if (!st.isFile()) return { bad: `「${f.path}」不是檔案` };
-    if (!inside(fs.realpathSync.native(full).toLowerCase(), fs.realpathSync.native(cfg.aiData).toLowerCase())) return { bad: `「${f.path}」連到 AI Data 外面` };
-    total += st.size;
-    if (total > cfg.maxInputMB * 1e6) return { bad: `輸入檔案超過 ${cfg.maxInputMB} MB` };
-    if (f.sha256 && sha256(full) !== f.sha256) return { wait: `「${f.path}」內容和任務單不符，可能還在同步` };
+    const look = () => {   // stale＝可能只是舊清單，列過資料夾值得再看一次
+      let st; try { st = fs.statSync(full); } catch { return { wait: `還沒看到檔案「${f.path}」`, stale: true }; }
+      if (!st.isFile()) return { bad: `「${f.path}」不是檔案` };
+      if (!inside(fs.realpathSync.native(full).toLowerCase(), fs.realpathSync.native(cfg.aiData).toLowerCase())) return { bad: `「${f.path}」連到 AI Data 外面` };
+      if (total + st.size > cfg.maxInputMB * 1e6) return { bad: `輸入檔案超過 ${cfg.maxInputMB} MB` };
+      let got;   // 檔案可能只在雲端、還沒下載到這台；讀不到只留著這一件，不要讓整輪檢查中斷
+      try { got = sha256(full); } catch (e) { return { wait: `讀不到「${f.path}」，可能還沒下載到這台電腦（${e.message}）` }; }
+      if (f.sha256 && got !== f.sha256) return { wait: `「${f.path}」內容和任務單不符，可能還在同步`, stale: true };
+      return { size: st.size };
+    };
+    let r = look();
+    if (r.stale) { refresh(full); r = look(); }
+    if (r.size === undefined) return r;
+    total += r.size;
     list.push({ full, sha: f.sha256, name: path.basename(full) });
   }
   return { list };
@@ -361,9 +379,13 @@ async function ready(m, task) {
   }
   const files = locate(m, task);
   if (files.wait) {
-    state.waiting[task.id] ||= Date.now();
+    if (!state.waiting[task.id]) { state.waiting[task.id] = Date.now(); save(); log(`任務 ${task.id} 開始等附件：${files.wait}`); }
     if (Date.now() - state.waiting[task.id] > WAIT_NOTICE_MS) notify(`wait:${task.id}`, `任務 ${task.id} 在等檔案`, files.wait);
     return null;
+  }
+  if (files.list && state.waiting[task.id]) {
+    log(`任務 ${task.id} 附件到齊，等了 ${Math.round((Date.now() - state.waiting[task.id]) / 1000)} 秒`);
+    delete state.waiting[task.id]; save();
   }
   return files;
 }

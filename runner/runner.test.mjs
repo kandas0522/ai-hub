@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.dirname(HERE);
 const PY = path.join(ROOT, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
@@ -51,10 +51,25 @@ uvicorn.run(build_app(s, ['127.0.0.1:${port}']), port=${port}, log_level='error'
     state: s => { const f = path.join(cfg.dataDir, 'runner-state.json'); if (s) { fs.mkdirSync(cfg.dataDir, { recursive: true }); fs.writeFileSync(f, JSON.stringify(s)); } return JSON.parse(fs.readFileSync(f, 'utf8')); } };
 }
 const o = { concurrency: 6 };
+/** 假裝 RaiDrive 的舊清單：stale.txt 看不到、short.txt 只有前半段，直到從「任務」逐層列到它所在的資料夾。FAKE_LOCKED 指定的資料夾列了會出錯。 */
+const raidrive = (h, env = {}) => {
+  const f = path.join(h.d, 'raidrive.mjs');
+  fs.writeFileSync(f, `
+import fs from 'node:fs'; import path from 'node:path';
+const stat = fs.statSync, list = fs.readdirSync, read = fs.readFileSync, listed = new Set();
+const old = p => { const f = path.resolve(String(p)); if (!f.includes(path.sep + '任務' + path.sep)) return false; for (let d = path.dirname(f); d !== path.dirname(d); d = path.dirname(d)) { if (!listed.has(d) && d !== process.env.FAKE_LOCKED) return true; if (path.basename(d) === '任務') return false; } return true; };
+fs.readdirSync = (p, ...a) => { const d = path.resolve(String(p)); if (d === process.env.FAKE_LOCKED) { fs.writeFileSync(process.env.FAKE_TRIED, d); throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); } listed.add(d); return list(p, ...a); };
+fs.statSync = (p, ...a) => { const n = path.basename(String(p)); if (n === 'stale.txt' && old(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); const st = stat(p, ...a); if (n === 'short.txt' && old(p)) st.size = 3; return st; };
+fs.readFileSync = (p, ...a) => { const r = read(p, ...a); return path.basename(String(p)) === 'short.txt' && old(p) ? r.subarray(0, 3) : r; };
+`);
+  return { NODE_OPTIONS: `--import=${pathToFileURL(f)}`, FAKE_TRIED: path.join(h.d, 'tried'), ...env };
+};
+const put = (h, task, name, text) => { const f = path.join(h.nas, task.folder, '輸入', name); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
+const runnerLog = h => fs.readFileSync(path.join(h.cfg.dataDir, 'runner.log'), 'utf8');
 const AGY = path.join(HERE, 'fake-agy.mjs');
 
 test('AI 任務小工具', o, async t => {
-  const T = (name, fn) => t.test(name, fn);
+  const T = (name, ...x) => t.test(name, ...x);
   await Promise.all([
     T('沒有任務時完全不啟動 AI', async t => {
       const h = await setup(t); await h.once(); assert.equal(h.calls().length, 0);
@@ -82,6 +97,45 @@ test('AI 任務小工具', o, async t => {
       fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, '完'); await h.once();
       assert.equal((await h.get(k.id)).status, 'open'); assert.equal(h.calls().length, 0);
       fs.writeFileSync(f, '完整'); await h.once(); assert.equal((await h.get(k.id)).status, 'done');
+    }),
+    T('檔案看得到但讀不到（還在雲端）：留著不領、不擋後面的，讀得到就自己做', { skip: process.platform === 'win32' && '權限位元在 Windows 沒有作用' }, async t => {
+      const h = await setup(t), files = [{ path: '輸入/a.txt', sha256: sha('甲') }];
+      const a = await h.make('做', { files }), b = await h.make('做'), f = path.join(h.nas, a.folder, '輸入', 'a.txt');
+      fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, '甲'); fs.chmodSync(f, 0);
+      const log = await h.once();
+      assert.equal((await h.get(a.id)).status, 'open'); assert.equal((await h.get(b.id)).status, 'done', log);
+      assert.ok(!log.includes('檢查失敗'), log); assert.ok(h.state().waiting[a.id], '要開始計時，太久才會通知');
+      fs.chmodSync(f, 0o600); await h.once(); assert.equal((await h.get(a.id)).status, 'done');
+    }),
+    T('舊清單看不到或只看到一半：列過資料夾就看到，同一輪領取', async t => {
+      const h = await setup(t);
+      const k = await h.make('做', { files: [{ path: '輸入/stale.txt', sha256: sha('甲') }, { path: '輸入/short.txt', sha256: sha('完整內容') }] });
+      put(h, k, 'stale.txt', '甲'); put(h, k, 'short.txt', '完整內容');
+      const log = await h.once(raidrive(h));
+      assert.equal((await h.get(k.id)).status, 'done', log);
+      assert.ok(!log.includes('開始等附件'), log);
+    }),
+    T('列資料夾失敗：那一件繼續等，其他任務照做', async t => {
+      const h = await setup(t);
+      const a = await h.make('做', { files: [{ path: '輸入/a.txt', sha256: sha('甲') }] });
+      const b = await h.make('做', { files: [{ path: '輸入/stale.txt', sha256: sha('乙') }] });
+      put(h, b, 'stale.txt', '乙');
+      const env = raidrive(h, { FAKE_LOCKED: path.resolve(h.nas, a.folder) });
+      const log = await h.once(env);
+      assert.ok(fs.existsSync(env.FAKE_TRIED), '要真的試過那個列不出來的資料夾');
+      assert.equal((await h.get(a.id)).status, 'open'); assert.equal((await h.get(b.id)).status, 'done', log);
+      assert.ok(!/檢查失敗|意外錯誤/.test(log), log);
+    }),
+    T('開始等與附件到齊各記一次，不會每輪重複', async t => {
+      const h = await setup(t);
+      const k = await h.make('做', { files: [{ path: '輸入/a.txt', sha256: sha('甲') }] });
+      await h.once(); await h.once();
+      const count = re => runnerLog(h).split('\n').filter(l => re.test(l)).length;
+      assert.equal(count(new RegExp(`任務 ${k.id} 開始等附件：還沒看到檔案「輸入/a\\.txt」`)), 1, runnerLog(h));
+      put(h, k, 'a.txt', '甲'); await h.once(); await h.once();
+      assert.equal((await h.get(k.id)).status, 'done');
+      assert.equal(count(new RegExp(`任務 ${k.id} 附件到齊，等了 \\d+ 秒`)), 1, runnerLog(h));
+      assert.equal(count(/開始等附件/), 1, runnerLog(h));
     }),
     T('等檔案的任務不會擋住後面的', async t => {
       const h = await setup(t);
